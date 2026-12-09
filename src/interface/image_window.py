@@ -1,10 +1,10 @@
 from src.utils.image_utils import paste_section, pixels_info
 from tkinter import *
+from tkinter import messagebox
 
 from PIL import ImageTk, Image
 from numpy import copy
 
-# from image_utils import *
 from src.interface.mouse_selector import Application
 
 
@@ -18,6 +18,7 @@ class ImageWindow:
         self.main_window = main_window
         self.id = new_id
         self.filename = filename
+        self.closed = False
 
         # Window layout
         self.top = Toplevel(main_window.root)
@@ -50,8 +51,8 @@ class ImageWindow:
         for widget in self.frame.winfo_children():
             widget.destroy()
         self.selector = None
-        label = Label(self.frame, image=self.tk_img)
-        label.pack()
+        self.panel = Label(self.frame, image=self.tk_img)
+        self.panel.pack()
 
         for widget in self.buttons_frame.winfo_children():
             widget.destroy()
@@ -59,6 +60,9 @@ class ImageWindow:
     # Pixel quantity and mean
     def get_info(self):
         image = self._get_selection_image()
+        if image is None:
+            self._show_no_selection()
+            return
 
         new_window = Toplevel()
         frame = Frame(new_window)
@@ -69,7 +73,11 @@ class ImageWindow:
 
     # Crop image
     def crop(self):
-        ImageWindow(self.main_window, copy(self._get_selection_image()))
+        image = self._get_selection_image()
+        if image is None:
+            self._show_no_selection()
+            return
+        ImageWindow(self.main_window, copy(image))
 
     # Go to selection mode
     def selection_mode(self, select_only=False):
@@ -80,22 +88,22 @@ class ImageWindow:
         for widget in self.buttons_frame.winfo_children():
             widget.destroy()
         if select_only:
-            l_var = IntVar()
-            u_var = IntVar()
-            r_var = IntVar()
-            d_var = IntVar()
-            button = Button(self.buttons_frame,
-                            text="Done",
-                            command=(lambda: (l_var.set(self._get_selection()[0]),
-                                              u_var.set(self._get_selection()[1]),
-                                              r_var.set(self._get_selection()[2]),
-                                              d_var.set(self._get_selection()[3]),
-                                              )), padx=20)
-            button.grid(row=1, column=2)
+            # Returns (left, up, right, down) when Done is pressed, or None if the window is
+            # cancelled or closed first.
+            selection = []
 
-            self.frame.wait_variable(d_var)
-            self.destroy_window()
-            return l_var.get(), u_var.get(), r_var.get(), d_var.get()
+            def done():
+                if self._get_selection() is None:
+                    self._show_no_selection()
+                    return
+                selection.append(self._get_selection())
+                self.destroy_window()
+
+            Button(self.buttons_frame, text="Done", command=done, padx=20).grid(row=0, column=0)
+            Button(self.buttons_frame, text="Cancel", command=self.destroy_window, padx=20).grid(row=0, column=1)
+
+            self.top.wait_window()
+            return selection[0] if selection else None
         else:
             max_buttons_per_row = 5
             for i, button in enumerate(self.in_select_buttons):
@@ -104,17 +112,28 @@ class ImageWindow:
 
     # Copy image section into other image
     def copy_img_into_other(self):
-        img = self.main_window.select_img_from_windows()
-        x, y = self.main_window.ask_xy('Enter upper left position to start copying')
         selection = self._get_selection()
-        new_img = paste_section(self.img, selection[0], selection[1], selection[2], selection[3], img, x, y)
+        if selection is None:
+            self._show_no_selection()
+            return
+        img = self.main_window.select_img_from_windows()
+        if img is None:
+            return
+        position = self.main_window.ask_xy('Enter upper left position to start copying', img)
+        if position is None:
+            return
+        x, y = position
+        x_start, y_start, x_end, y_end = selection
+        # The selection includes its end pixels; paste_section's end bounds are exclusive.
+        new_img = paste_section(self.img, x_start, y_start, x_end + 1, y_end + 1, img, x, y)
         ImageWindow(self.main_window, new_img)
 
     # This executes when closing window
     def destroy_window(self):
+        if self.closed:
+            return
+        self.closed = True
         self.main_window.windows.remove(self)
-        if self.title in self.main_window.unsaved_imgs.keys():
-            self.main_window.unsaved_imgs.pop(self.title)
         for i in range(0, len(self.main_window.windows)):
             window = self.main_window.windows[i]
             window.modify_id(i)
@@ -128,15 +147,23 @@ class ImageWindow:
 
         self.top.title(self.title)
 
+    def _show_no_selection(self):
+        messagebox.showwarning(title="No selection", message="Please select a region first.", parent=self.top)
+
+    # Returns (x_start, y_start, x_end, y_end), ends included, or None if there is no selection.
     def _get_selection(self):
-        start, end = self.selector.position_tracker.selection()
-        x_start = min(start[0], end[0])
-        y_start = min(start[1], end[1])
-        x_end = max(start[0], end[0])
-        y_end = max(start[1], end[1])
+        if self.selector is None:
+            return None
+        selection = self.selector.position_tracker.selection()
+        if selection is None:
+            return None
+        (x_start, y_start), (x_end, y_end) = selection
         return x_start, y_start, x_end, y_end
 
     def _get_selection_image(self):
-        x_start, y_start, x_end, y_end = self._get_selection()
+        selection = self._get_selection()
+        if selection is None:
+            return None
+        x_start, y_start, x_end, y_end = selection
         image = self.img[y_start:y_end + 1, x_start:x_end + 1]
         return image

@@ -85,6 +85,22 @@ def normalize(x, min_val, max_val):
     return ans
 
 
+def to_gray(img):
+    """Luminance (ITU-R 601) of an RGB(A) image as uint8; gray images are returned unchanged."""
+    if len(img.shape) < 3:
+        return img
+    rgb = img[:, :, :3].astype(np.float64)
+    gray = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+    return np.clip(np.rint(gray), 0, 255).astype(np.uint8)
+
+
+def to_rgb(img):
+    """Copy of the image as a writable RGB uint8 array, to draw marks on it."""
+    if len(img.shape) < 3:
+        return np.repeat(img[:, :, np.newaxis], 3, axis=2).astype(np.uint8)
+    return np.array(img[:, :, :3], dtype=np.uint8)
+
+
 def rgb_to_hsv(img):
     rgb_image = Image.fromarray(img)
     hsv_image = rgb_image.convert(mode='HSV')

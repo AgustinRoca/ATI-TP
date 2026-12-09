@@ -1,5 +1,4 @@
 import tkinter as tk
-from PIL import Image, ImageTk
 
 
 class MousePositionTracker(tk.Frame):
@@ -10,8 +9,8 @@ class MousePositionTracker(tk.Frame):
         self.end = None
         self._command = None
         self.canvas = canvas
-        self.canv_width = self.canvas.cget('width')
-        self.canv_height = self.canvas.cget('height')
+        self.canv_width = int(self.canvas.cget('width'))
+        self.canv_height = int(self.canvas.cget('height'))
         self.reset()
         self.last_start = None
         self.last_end = None
@@ -22,27 +21,37 @@ class MousePositionTracker(tk.Frame):
                       self.canvas.create_line(0, 0, self.canv_width,  0, **xhair_opts))
 
     def selection(self):
-        return self.last_start, self.last_end
-
-    def cur_selection(self):
-        return self.start, self.end
+        """ Last selected rectangle as ((x_start, y_start), (x_end, y_end)), with start <= end,
+            or None if nothing has been dragged since the last click.
+        """
+        if self.last_start is None or self.last_end is None:
+            return None
+        (x0, y0), (x1, y1) = self.last_start, self.last_end
+        return (min(x0, x1), min(y0, y1)), (max(x0, x1), max(y0, y1))
 
     def begin(self, event):
         self.hide()
-        self.start = (event.x, event.y)  # Remember position (no drawing).
-        self.last_start = (event.x, event.y)
+        self.start = self._clamp(event)  # Remember position (no drawing).
+        self.last_start = self.start
+        self.last_end = None
 
     def update(self, event):
-        self.end = (event.x, event.y)
-        self._update(event)
-        self._command(self.start, (event.x, event.y))  # User callback.
-        self.last_end = (event.x, event.y)
+        self.end = self._clamp(event)
+        self._update(*self.end)
+        self._command(self.start, self.end)  # User callback.
+        self.last_end = self.end
 
-    def _update(self, event):
+    def _update(self, x, y):
         # Update cross-hair lines.
-        self.canvas.coords(self.lines[0], event.x, 0, event.x, self.canv_height)
-        self.canvas.coords(self.lines[1], 0, event.y, self.canv_width, event.y)
+        self.canvas.coords(self.lines[0], x, 0, x, self.canv_height)
+        self.canvas.coords(self.lines[1], 0, y, self.canv_width, y)
         self.show()
+
+    def _clamp(self, event):
+        # Dragging past the canvas edge still reports the pointer position, outside the image.
+        x = min(max(event.x, 0), self.canv_width - 1)
+        y = min(max(event.y, 0), self.canv_height - 1)
+        return x, y
 
     def reset(self):
         self.start = self.end = None
@@ -151,3 +160,5 @@ class Application(tk.Frame):
         # Create mouse position tracker that uses the function.
         self.position_tracker = MousePositionTracker(self.canvas)
         self.position_tracker.autodraw(command=on_drag)  # Enable callbacks.
+        # A click starts a new selection, so the previous rectangle goes away.
+        self.canvas.bind("<Button-1>", lambda event: self.selection_obj.hide(), add='+')

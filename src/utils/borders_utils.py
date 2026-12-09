@@ -3,19 +3,18 @@ import math
 from PIL import Image, ImageDraw
 import numpy as np
 
-from numpy import copy, int32, uint8
-from numpy.core.fromnumeric import nonzero
+from collections import deque
 
-from src.utils.image_utils import synthesis, normalize
-from src.utils.mask_utils import fill_outer_matrix, sobel_vertical_mask, sobel_horizontal_mask, prewitt_vertical_mask, \
-    prewitt_horizontal_mask, gaussian_filter
+from numpy import copy, int32, uint8
+from scipy import ndimage
+
+from src.utils.image_utils import to_gray, to_rgb
+from src.utils.mask_utils import fill_outer_matrix, sobel_vertical_mask, sobel_horizontal_mask, gaussian_mask
 
 
 def susan_filter_together(img, t):
     borders, corners = susan(img, t)
-    new_img = copy(img)
-    if len(img.shape) < 3:
-        new_img = np.asarray(Image.fromarray(img).convert(mode='RGB'))
+    new_img = to_rgb(img)
     for i in range(0, len(img)):
         for j in range(0, len(img[0])):
             border = borders[i][j]
@@ -30,9 +29,7 @@ def susan_filter_together(img, t):
 
 def susan_filter_apart(img, t):
     borders, corners = susan(img, t)
-    new_img = copy(img)
-    if len(img.shape) < 3:
-        new_img = np.asarray(Image.fromarray(img).convert(mode='RGB'))
+    new_img = to_rgb(img)
     border_img = copy(new_img)
     corner_img = copy(new_img)
     for i in range(0, len(img)):
@@ -49,6 +46,7 @@ def susan_filter_apart(img, t):
 
 
 def susan(img, t):
+    img = to_gray(img)
     mask = susan_mask()
     borders = np.zeros((img.shape[0], img.shape[1], 3))
     corners = np.zeros((img.shape[0], img.shape[1], 3))
@@ -57,17 +55,6 @@ def susan(img, t):
         end_aux_col = i + 7
         for j in range(0, len(img[0])):
             end_aux_row = j + 7
-            # if len(img.shape) > 2:
-            #     s = np.zeros(3)
-            #     for k in range(0, len(img[0][0])):
-            #         s[k] = calculate_s(aux_img[i: end_aux_col, j: end_aux_row, k], mask, t)
-            #     avg_s = np.average(s)
-
-            #     if(avg_s > 0.40 and avg_s < 0.60):
-            #         borders[i][j] = [0, 255, 0]
-            #     if(avg_s >= 0.60 and avg_s <= 0.80):
-            #         corners[i][j] = [255, 0, 0]
-            # else:
             s = calculate_s(aux_img[i: end_aux_col, j: end_aux_row], mask, t)
             error_allowed = (0.75 - 0.5) / 2
             if 0.5 - error_allowed <= s < 0.5 + error_allowed:
@@ -104,49 +91,50 @@ def calculate_s(img, mask, t):
 
 
 def canny(img, t1, t2):
+    """Bordes de Canny. t1 < t2 son umbrales sobre la magnitud del gradiente en la escala 0-255."""
+    img = to_gray(img)
+    gy = sobel_vertical_mask(img, normalize_result=False)
+    gx = sobel_horizontal_mask(img, normalize_result=False)
+    # La magnitud maxima de Sobel es 4 * 255 * sqrt(2)
+    magnitude = np.sqrt(gx ** 2 + gy ** 2) * 255 / (4 * 255 * math.sqrt(2))
 
-    gy = sobel_vertical_mask(img)
-    gy = gy.astype(np.int64)
-    gy -= 127
-    gx = sobel_horizontal_mask(img)
-    gx = gx.astype(np.int64)
-    gx -= 127
-    g = synthesis(abs(gx), abs(gy))
-    g = normalize(g, 0, 181)
-
+    # Supresion de no maximos: se compara contra las magnitudes originales, no contra las ya suprimidas.
+    # Vecinos (anterior, siguiente) en la direccion del gradiente.
+    neighbours = {0: ((0, -1), (0, 1)), 45: ((1, -1), (-1, 1)), 90: ((-1, 0), (1, 0)), 135: ((-1, -1), (1, 1))}
     angles = angles_matrix(gx, gy)
-    for i in range(len(g)):
-        for j in range(len(g[0])):
-            if g[i][j] != 0:
-                if angles[i][j] == 0:
-                    if (j-1 >= 0 and g[i][j-1] >= g[i][j]) or (j+1 < len(g[0]) and g[i][j+1] >= g[i][j]):
-                        g[i][j] = 0
-                elif angles[i][j] == 45:
-                    if (i+1 < len(g) and j-1 >= 0 and g[i+1][j-1] >= g[i][j]) or \
-                            (i-1 >= 0 and j+1 < len(g[0]) and g[i-1][j+1] >= g[i][j]):
-                        g[i][j] = 0
-                elif angles[i][j] == 90:
-                    if (i+1 < len(g) and g[i+1][j] >= g[i][j]) or (i-1 >= 0 and g[i-1][j] >= g[i][j]):
-                        g[i][j] = 0
-                elif angles[i][j] == 135:
-                    if (i-1 >= 0 and j-1 >= 0 and g[i-1][j-1] >= g[i][j]) or \
-                            (i+1 < len(g) and j+1 < len(g[0]) and g[i+1][j+1] >= g[i][j]):
-                        g[i][j] = 0
+    height, width = magnitude.shape
+    g = np.zeros(magnitude.shape)
+    for i in range(height):
+        for j in range(width):
+            value = magnitude[i][j]
+            if value == 0:
+                continue
+            (di1, dj1), (di2, dj2) = neighbours[angles[i][j]]
+            before = magnitude[i + di1][j + dj1] if 0 <= i + di1 < height and 0 <= j + dj1 < width else 0
+            after = magnitude[i + di2][j + dj2] if 0 <= i + di2 < height and 0 <= j + dj2 < width else 0
+            # Con dos pixeles iguales (borde simetrico) queda solo uno
+            if before > value or after >= value:
+                continue
+            g[i][j] = value
 
+    # Umbral con histeresis: los debiles quedan si estan conectados (8 vecinos) a un borde fuerte
     ans = np.zeros(img.shape)
-    for i in range(len(g)):
-        for j in range(len(g[0])):
+    queue = deque()
+    for i in range(height):
+        for j in range(width):
             if g[i][j] >= t2:
                 ans[i][j] = 255
+                queue.append((i, j))
+    while queue:
+        i, j = queue.popleft()
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                ni, nj = i + di, j + dj
+                if 0 <= ni < height and 0 <= nj < width and ans[ni][nj] == 0 and t1 < g[ni][nj] < t2:
+                    ans[ni][nj] = 255
+                    queue.append((ni, nj))
 
-    for i in range(len(g)):
-        for j in range(len(g[0])):
-            if t1 < g[i][j] < t2:
-                if (i-1 >= 0 and ans[i-1][j] == 255) or (i+1 < len(ans) and ans[i+1][j] == 255) or \
-                        (j-1 >= 0 and ans[i][j-1] == 255) or (j+1 < len(ans[0]) and ans[i][j+1] == 255):
-                    ans[i][j] = 255
-
-    return ans
+    return ans.astype(uint8)
 
 
 def angles_matrix(gx, gy):
@@ -189,9 +177,7 @@ def active_contours(img, left, up, right, down, avg_obj_color, epsilon, max_iter
     while not has_finished_active_contours(img, avg_obj_color, epsilon, lin, lout) and i < max_iterations:
         active_contours_iteration(img, avg_obj_color, epsilon, marks, lout, lin, lout_mark, lin_mark, obj_mark, bg_mark)
         i += 1
-    new_img = copy(img)
-    if len(img.shape) < 3:
-        new_img = np.asarray(Image.fromarray(img).convert(mode='RGB'))
+    new_img = to_rgb(img)
     for i in range(0, len(img)):
         for j in range(0, len(img[0])):
             if (i, j) in lin:
@@ -209,12 +195,9 @@ def active_contours_vid(img, marks, lin, lout, avg_obj_color, epsilon, max_itera
     bg_mark = 3
     i = 0
     while not has_finished_active_contours(img, avg_obj_color, epsilon, lin, lout) and i < max_iterations:
-        print(i)
         active_contours_iteration(img, avg_obj_color, epsilon, marks, lout, lin, lout_mark, lin_mark, obj_mark, bg_mark)
         i += 1
-    new_img = copy(img)
-    if len(img.shape) < 3:
-        new_img = np.asarray(Image.fromarray(img).convert(mode='RGB'))
+    new_img = to_rgb(img)
     for i in range(0, len(img)):
         for j in range(0, len(img[0])):
             if (i, j) in lin:
@@ -241,10 +224,8 @@ def active_contours_iteration(img, avg_obj_color, epsilon, marks, lout, lin, lou
 
 
 def harris(img, threshold):
-    new_img = copy(img)
     corners = harris_corners(img, threshold)
-    if len(img.shape) < 3:
-        new_img = np.asarray(Image.fromarray(img).convert(mode='RGB'))
+    new_img = to_rgb(img)
     for i in range(0, len(img)):
         for j in range(0, len(img[0])):
             corner = corners[i][j]
@@ -253,27 +234,34 @@ def harris(img, threshold):
     return new_img.astype(uint8)
 
 
+def smooth(values, deviation):
+    # Suavizado gaussiano en punto flotante (el filtro de imagenes devuelve uint8 y recortaria los productos)
+    mask = gaussian_mask(deviation)
+    return ndimage.convolve(values, mask / mask.sum(), mode='reflect')
+
+
 def harris_corners(img, threshold):
+    """Esquinas de Harris. threshold va de 0 a 255 sobre R escalado para que la esquina mas fuerte valga 255."""
+    img = to_gray(img)
     deviation = 2
     ix = sobel_horizontal_mask(img, False)
     iy = sobel_vertical_mask(img, False)
-    ix2 = np.square(ix, dtype=np.float64)
-    ix2 = gaussian_filter(ix2, deviation)
-    iy2 = np.square(iy, dtype=np.float64)
-    iy2 = gaussian_filter(iy2, deviation)
-    ixy = np.multiply(ix, iy, dtype=np.float64)
-    ixy = gaussian_filter(ixy, deviation)
+    ix2 = smooth(ix * ix, deviation)
+    iy2 = smooth(iy * iy, deviation)
+    ixy = smooth(ix * iy, deviation)
     trace = ix2 + iy2
     r = ix2 * iy2 - ixy * ixy - 0.04 * trace * trace
+    if r.max() > 0:
+        r = r * 255 / r.max()
     corners = np.zeros((img.shape[0], img.shape[1], 3))
     win_size = 1
     for i in range(len(r)):
         min_i = max(0, i - win_size)
-        max_i = min(len(corners), i + win_size)
+        max_i = min(len(corners) - 1, i + win_size)
         for j in range(len(r[i])):
             if r[i][j] > threshold:
                 min_j = max(0, j - win_size)
-                max_j = min(len(corners[0]), j + win_size)
+                max_j = min(len(corners[0]) - 1, j + win_size)
                 for win_i in range(min_i, max_i + 1):
                     for win_j in range(min_j, max_j + 1):
                         corners[win_i][win_j] = [255, 0, 0]
@@ -413,130 +401,38 @@ def has_finished_active_contours(img, avg_obj_color, epsilon, lin, lout):
 
 def hough_linear(img, epsilon, t1, t2, theta_step: int = 7, rho_step: int = 5):
     border_img = canny(img, t1, t2)
-    width = img.shape[0]
-    height = img.shape[1]
-    d = np.max([width, height])
+    d = np.max([img.shape[0], img.shape[1]])
     rho = math.sqrt(2) * d
 
     rho_range = np.arange(-rho, rho, rho_step)
     theta_range = np.deg2rad(np.arange(-90, 90, theta_step))
-    theta_cos = np.cos(theta_range)
-    theta_sin = np.sin(theta_range)
 
-    edges = np.asarray(border_img == 255).nonzero()
+    # Puntos de borde: x es la columna, y es la fila
+    rows, cols = np.asarray(border_img == 255).nonzero()
     accumulator = np.zeros((len(theta_range), len(rho_range)))
-    
-    coordinates = list(zip(edges[0], edges[1]))
+    for theta_idx, theta in enumerate(theta_range):
+        # Veo que puntos cumplen la ecuacion de la recta rho = x cos(theta) + y sin(theta)
+        point_rho = cols * np.cos(theta) + rows * np.sin(theta)
+        accumulator[theta_idx] = np.sum(np.abs(rho_range[np.newaxis, :] - point_rho[:, np.newaxis]) < epsilon, axis=0)
 
-
-    for p in range(len(coordinates)):
-        for theta_idx in range(len(theta_range)):
-            for rho_idx in range(len(rho_range)):
-                # Veo si cumple la ecuacion de la recta
-                if (
-                    abs(
-                        rho_range[rho_idx]
-                        - coordinates[p][1] * theta_cos[theta_idx]
-                        - coordinates[p][0] * theta_sin[theta_idx]
-                    )
-                    < epsilon
-                ):
-                    accumulator[theta_idx, rho_idx] += 1
-
-    result = np.asarray(Image.fromarray(img).convert(mode='RGB'))
-    max = np.max(accumulator)
+    result = to_rgb(img)
+    max_votes = np.max(accumulator)
+    if max_votes == 0:
+        return result
     for rho_idx in range(len(rho_range)):
         for theta_idx in range(len(theta_range)):
-            if accumulator[theta_idx, rho_idx] >= 0.8 * max:
-                result = draw_lines(result, rho_range[rho_idx], theta_range[theta_idx], epsilon)
+            if accumulator[theta_idx, rho_idx] >= 0.8 * max_votes:
+                result = draw_lines(result, rho_range[rho_idx], theta_range[theta_idx])
     return result
 
 
-def draw_lines(img, rho, theta, epsilon):
-
-    if(theta == 0):
-        x1 = rho * np.cos(theta)
-        x2 = x1
-        y1 = 0 
-        y2 = img.shape[1]
-    else:
-        x0 = rho * np.cos(theta)
-        y0 = rho * np.sin(theta)
-        m = - 1 / np.tan(theta)
-        xs = []
-        ys = []
-        for x in [0, img.shape[0]]:
-            if(linar_func(x0, y0, m, x) <= img.shape[1] and linar_func(x0, y0, m, x) >= 0):
-                xs.append(x)
-
-        for y in [0, img.shape[1]]:
-            if(linar_func_x(x0, y0, m, y) <= img.shape[0] and linar_func_x(x0, y0, m, y) >= 0):
-                ys.append(y)
-        
-        if len(xs) == 1 and len(ys) == 1:
-            x1 = xs[0]
-            y1 = int(linar_func(x0, y0, m, x1))
-            y2 = ys[0]
-            x2 = int(linar_func_x(x0, y0, m, y2))
-        elif(len(xs) == 2):
-            x1 = xs[0]
-            x2 = xs[1]
-            y1 = int(linar_func(x0, y0, m, x1))
-            y2 = int(linar_func(x0, y0, m, x2))
-        elif(len(ys) == 2):  
-            y1 = ys[0]
-            y2 = ys[1]
-            x1 = int(linar_func_x(x0, y0, m, y1))
-            x2 = int(linar_func_x(x0, y0, m, y2))    
-        
+def draw_lines(img, rho, theta):
+    # Dos puntos de la recta x cos(theta) + y sin(theta) = rho, bien afuera de la imagen; PIL recorta la linea
+    a, b = np.cos(theta), np.sin(theta)
+    x0, y0 = a * rho, b * rho
+    length = img.shape[0] + img.shape[1]
+    start = (x0 - length * b, y0 + length * a)
+    end = (x0 + length * b, y0 - length * a)
     aux_img = Image.fromarray(img)
-    draw_img = ImageDraw.Draw(aux_img)
-    draw_img.line([(x1, y1), (x2, y2)], fill='red')
-    return np.asarray(aux_img)
-
-    # a = np.cos(theta)
-    # b = np.sin(theta)
-
-    # for x in range(0, img.shape[0]):
-    #     for y in range(0, img.shape[1]):
-    #         if abs(rho - x * a - y * b) < epsilon:
-    #             img[x, y, 0] = 255
-    #             img[x, y, 1] = 0
-    #             img[x, y, 2] = 0
-
-    # return img
-    # a = np.cos(theta)
-    # b = np.sin(theta)
-    # x0 = a * rho
-    # y0 = b * rho
-
-    # x1 = int(x0 + 1000 * (-b))
-    # y1 = int(y0 + 1000 * (a))
-    # x2 = int(x0 - 1000 * (-b))
-    # y2 = int(y0 - 1000 * (a))
-    # if x1 == x2:
-    #     for y in range(0, img.shape[0]):
-    #         img[y, int(x0), 0] = 255
-    #         img[y, int(x0), 1] = 0
-    #         img[y, int(x0), 2] = 0
-
-    # else:
-    #     slope = (y2 - y1) / (x2 - x1)
-    #     origin_ordenate = y0 - slope * x0
-    #     for x in range(0, img.shape[0]):
-    #         y = int(slope * x + origin_ordenate)
-    #         # y = int(- ((np.cos(theta) / np.sin(theta)) * x) + rho / np.sin(theta))
-    #         if 0 <= y < img.shape[1]:
-    #             img[y, x, 0] = 255
-    #             img[y, x, 1] = 0
-    #             img[y, x, 2] = 0
-    # return img
-
-
-def linar_func(x0, y0, m, x):
-    return m * (x - x0) + y0
-
-
-def linar_func_x(x0, y0, m, y):
-    return (y - y0 + m * x0) / m
-
+    ImageDraw.Draw(aux_img).line([start, end], fill='red')
+    return np.array(aux_img)

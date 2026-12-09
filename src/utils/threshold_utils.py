@@ -1,7 +1,5 @@
-from numpy.lib.function_base import copy
-from src.utils.image_utils import thresholding
-
 import numpy as np
+from numpy import copy
 
 
 def global_threshold(img, t):
@@ -11,6 +9,9 @@ def global_threshold(img, t):
     while(delta_t > 2):
         g1 = np.count_nonzero(new_img < t)
         g2 = np.count_nonzero(new_img >= t)
+        if g1 == 0 or g2 == 0:
+            # Con T fuera del rango de la imagen una de las clases queda vacia y no hay media
+            break
         sum1 = np.sum(np.where(new_img < t, new_img, 0))
         sum2 = np.sum(np.where(new_img >= t, new_img, 0))
         m1 = sum1 / g1

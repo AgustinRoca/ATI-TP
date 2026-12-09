@@ -196,28 +196,13 @@ def weighted_mean(frame, mask):
     return np.sum(mean_list) / np.sum(mask)
 
 
-def gaussian_mask(deviation, mean=0):
-    mask_side = int(np.ceil(2*deviation + 1))
-    x, y = np.meshgrid(np.linspace(-1, 1, mask_side), np.linspace(-1, 1, mask_side))
-    dst = np.sqrt(x * x + y * y)
-
-    gauss_standard = np.exp(-((dst - mean) ** 2 / (2.0 * deviation ** 2)))
-    gauss = gauss_standard * 10**decimal_places(gauss_standard[0][0])  # el (0,0) es el valor mas bajo de la matriz,
-                                                                       # esta mas lejos del centro
-    gauss = gauss.astype(np.uint8)
-    return gauss
-
-
-def normal_dist(x, deviation, mean=0):
-    return (np.pi * deviation) * np.exp(-0.5 * ((x - mean) / deviation) ** 2)
-
-
-def decimal_places(number):
-    i = 0
-    while number < 1:
-        number *= 10
-        i += 1
-    return i
+def gaussian_mask(deviation):
+    # Mascara de lado 2*sigma + 1 (impar) con las distancias en pixeles al centro.
+    # weighted_mean divide por la suma de la mascara, asi que no hace falta normalizarla aca.
+    half = int(np.ceil(deviation))
+    offsets = np.arange(-half, half + 1)
+    x, y = np.meshgrid(offsets, offsets)
+    return np.exp(-(x * x + y * y) / (2.0 * deviation ** 2))
 
 
 def border_mask(mask_side):
@@ -254,23 +239,19 @@ def weighted_mean_cells_qty(frame, mask):
             accum += mask[i][j] * frame_aux[i][j]
     return accum / (len(mask) * len(mask[0]))
 
+def zero_crossings_along_rows(img, threshold):
+    # Marca el pixel de la izquierda en los casos (-+) y (+-), y el del medio en (-0+) y (+0-)
+    left, right = img[:, :-1], img[:, 1:]
+    crossings = np.zeros(img.shape, dtype=bool)
+    crossings[:, :-1] |= (left * right < 0) & (np.abs(left - right) > threshold)
+    before, middle, after = img[:, :-2], img[:, 1:-1], img[:, 2:]
+    crossings[:, 1:-1] |= (middle == 0) & (before * after < 0) & (np.abs(before - after) > threshold)
+    return crossings
+
+
 def cross_by_zero(img, threshold=0):
-    new_img = np.zeros(img.shape)
-    for i in range(0, len(img)):
-        for j in range(0, len(img[0]) - 1):
-            if len(img.shape) > 2:
-                for k in range(0, len(img[0][0])):
-                    if img[i][j][k] * img[i][j + 1][k] < 0:  # casos (-+) o (+-)
-                        if abs(img[i][j][k] - img[i][j + 1][k]) > threshold:
-                            new_img[i][j][k] = 255
-                    elif img[i][j][k] == 0 and j != 0 and img[i][j - 1][k] * img[i][j + 1][k] < 0:  # casos (-0+) o (+0-)
-                        if abs(img[i][j - 1][k] - img[i][j + 1][k]) > threshold:
-                            new_img[i][j][k] = 255
-            else:
-                if img[i][j] * img[i][j+1] < 0:  # casos (-+) o (+-)
-                    if abs(img[i][j] - img[i][j+1]) > threshold:
-                        new_img[i][j] = 255
-                elif img[i][j] == 0 and j != 0 and img[i][j-1] * img[i][j+1] < 0:  # casos (-0+) o (+0-)
-                    if abs(img[i][j-1] - img[i][j+1]) > threshold:
-                        new_img[i][j] = 255
-    return new_img.astype(np.uint8)
+    # Cruces por cero recorriendo filas y columnas: con solo filas se pierden los bordes horizontales
+    img = np.asarray(img, dtype=np.float64)
+    by_rows = zero_crossings_along_rows(img, threshold)
+    by_columns = np.swapaxes(zero_crossings_along_rows(np.swapaxes(img, 0, 1), threshold), 0, 1)
+    return np.where(by_rows | by_columns, 255, 0).astype(np.uint8)

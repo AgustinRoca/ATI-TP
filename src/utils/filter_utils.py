@@ -1,23 +1,26 @@
-from tkinter.constants import N
 import numpy as np
 from src.utils.image_utils import normalize
-from src.utils.mask_utils import fill_outer_matrix, weighted_mean
-from numpy import copy, uint32, uint64
+from src.utils.mask_utils import fill_outer_matrix
+from numpy import copy, uint32
 from math import pi
 from scipy import ndimage
 
 
 def isotropic_dif(img, t):
-    new_img = copy(img)
+    if int(t) != t or t < 1:
+        raise ValueError("t tiene que ser un entero mayor o igual a 1")
+    t = int(t)
+    # La gaussiana recortada a 2t+1 no suma 1: sin normalizarla la imagen se oscurece
     mask = gaussian_conv(t)
+    mask = mask / mask.sum()
 
+    new_img = copy(img).astype(np.float64)
     if len(img.shape) > 2:
         for dim in range(img.shape[-1]):
-            convolution = ndimage.convolve(new_img[:, :, dim], mask)
-            new_img[:, :, dim] = convolution
+            new_img[:, :, dim] = ndimage.convolve(new_img[:, :, dim], mask)
     else:
         new_img = ndimage.convolve(new_img, mask)
-    return normalize(new_img, 0,  weighted_mean(255*np.ones(mask.shape), mask))
+    return np.clip(np.rint(new_img), 0, 255).astype(np.uint8)
 
 
 def gaussian_conv(t):
@@ -63,6 +66,8 @@ def anisotropic_diff(img, sigma, t_final, lam=0.25):
                     new_img[i][j] = aux_img[i][j] + lam * (dn * cn + ds * cs + de * ce + dw * cw)
         aux_img = copy(new_img)
     
+    if new_img.max() == new_img.min():
+        return np.clip(np.rint(new_img), 0, 255).astype(np.uint8)
     return normalize(new_img, new_img.min(), new_img.max())
 
 def lorentz(x, sigma):
@@ -86,7 +91,7 @@ def bilateral_filter(img, r, s, size, normalize_result = True):
             else:
                 new_img[i][j] = apply_bilateral_mask(aux_img[i: end_aux_col, j: end_aux_row], s, r, size, x, y)
 
-    if normalize_result:
+    if normalize_result and new_img.max() > 0:
         new_img = normalize(new_img, 0, new_img.max())
     return new_img
 
@@ -107,5 +112,5 @@ def apply_bilateral_mask(frame, s, r, size, x, y):
 
 def w_bilateral(i, j, k, l, s, r, p1, p2):
     a = -((i-k)**2 + (j-l)**2)/(2 * (s**2))
-    b = -abs(int(p1)-int(p2)) / (2 * (r**2))
+    b = -(int(p1) - int(p2)) ** 2 / (2 * (r**2))
     return np.exp(a + b)
